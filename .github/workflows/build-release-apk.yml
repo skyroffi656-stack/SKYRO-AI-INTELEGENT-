@@ -1,0 +1,308 @@
+name: Build Signed Release APK (SKYRO AI)
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      run_tests:
+        description: "Run automated unit tests before building the Release APK"
+        type: boolean
+        required: false
+        default: true
+      publish_release:
+        description: "Also publish a GitHub Release with a direct SKYRO-AI.apk download link"
+        type: boolean
+        required: false
+        default: true
+      release_notes:
+        description: "Optional notes to include in the GitHub Release"
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: skyro-release-apk-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-signed-apk:
+    name: Build, Sign & Verify SKYRO-AI.apk
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    env:
+      EXPECTED_PACKAGE_ID: "com.aistudio.skyro.kvwzpt"
+      APK_OUTPUT_NAME: "SKYRO-AI.apk"
+
+    steps:
+      - name: Checkout SKYRO AI repository
+        uses: actions/checkout@v4
+
+      - name: Verify project structure
+        shell: bash
+        run: |
+          set -euo pipefail
+          for f in gradlew gradle/wrapper/gradle-wrapper.properties settings.gradle.kts app/build.gradle.kts scripts/verify-apk.sh; do
+            if [[ ! -f "$f" ]]; then
+              echo "::error::Required project file missing: $f"
+              exit 1
+            fi
+          done
+          if [[ ! -f "app/google-services.json" ]]; then
+            echo "::warning::app/google-services.json is missing. Firebase features (AI chat, Sign-In, Firestore) require google-services.json."
+          fi
+
+      - name: Check required GitHub Secrets
+        id: check_secrets
+        shell: bash
+        env:
+          HAS_KEYSTORE: ${{ secrets.KEYSTORE_BASE64 != '' }}
+          HAS_STORE_PASS: ${{ secrets.STORE_PASSWORD != '' }}
+          HAS_KEY_PASS: ${{ secrets.KEY_PASSWORD != '' }}
+        run: |
+          set -euo pipefail
+          MISSING=()
+          [[ "$HAS_KEYSTORE" != "true" ]] && MISSING+=("KEYSTORE_BASE64")
+          [[ "$HAS_STORE_PASS" != "true" ]] && MISSING+=("STORE_PASSWORD")
+          [[ "$HAS_KEY_PASS" != "true" ]] && MISSING+=("KEY_PASSWORD")
+          if [[ "${#MISSING[@]}" -gt 0 ]]; then
+            echo "::error::Missing required GitHub Secret(s): ${MISSING[*]}"
+            echo "Add them in GitHub -> Settings -> Secrets and variables -> Actions."
+            echo "See docs/APK_BUILD_SETUP.md for step-by-step instructions."
+            exit 1
+          fi
+          echo "All required signing secrets are configured."
+
+      - name: Set up JDK 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK Platform 37 and Build Tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager --install "platform-tools" "build-tools;37.0.0"
+          if ! sdkmanager --install "platforms;android-37.0"; then
+            echo "platforms;android-37.0 unavailable, trying platforms;android-37..."
+            sdkmanager --install "platforms;android-37"
+          fi
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Make Gradle wrapper and scripts executable
+        shell: bash
+        run: chmod +x gradlew scripts/verify-apk.sh
+
+      - name: Decode and validate Release Keystore (outside repo)
+        id: keystore
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KEYSTORE_PATH="$RUNNER_TEMP/my-upload-key.jks"
+          export KEYSTORE_PATH
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE_PATH"
+          chmod 600 "$KEYSTORE_PATH"
+
+          if [[ ! -s "$KEYSTORE_PATH" ]]; then
+            echo "::error::Decoded keystore is empty. Check the KEYSTORE_BASE64 secret value."
+            exit 1
+          fi
+
+          if ! keytool -list -keystore "$KEYSTORE_PATH" -storepass:env STORE_PASSWORD -alias upload > /dev/null 2>&1; then
+            echo "::error::Could not open keystore or find alias 'upload'. Verify STORE_PASSWORD and ensure your keystore contains alias 'upload' (required by app/build.gradle.kts)."
+            exit 1
+          fi
+
+          echo "Keystore decoded and verified (alias 'upload' present)."
+
+      - name: Run automated unit tests
+        if: ${{ github.event_name == 'push' || inputs.run_tests }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew --no-daemon :app:testDebugUnitTest --stacktrace
+
+      - name: Build signed Release APK
+        id: build_apk
+        shell: bash
+        env:
+          KEYSTORE_PATH: ${{ runner.temp }}/my-upload-key.jks
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          ./gradlew --no-daemon :app:assembleRelease --stacktrace
+
+      - name: Rename to SKYRO-AI.apk and verify digital signature
+        id: verify
+        shell: bash
+        run: |
+          set -euo pipefail
+          BUILT_APK="app/build/outputs/apk/release/app-release.apk"
+          if [[ ! -f "$BUILT_APK" ]]; then
+            echo "::error::Expected Release APK not found at $BUILT_APK."
+            ls -la app/build/outputs/apk/release/ 2>/dev/null || true
+            exit 1
+          fi
+
+          rm -rf dist
+          mkdir -p dist
+          cp "$BUILT_APK" "dist/${APK_OUTPUT_NAME}"
+
+          bash scripts/verify-apk.sh "dist/${APK_OUTPUT_NAME}" \
+            --expected-package "$EXPECTED_PACKAGE_ID" \
+            --require-release-cert
+
+          (cd dist && sha256sum "${APK_OUTPUT_NAME}" > SHA256SUMS.txt)
+
+          VER_NAME="$(grep '^version_name=' "$GITHUB_OUTPUT" | tail -n 1 | cut -d= -f2)"
+          TAG="v${VER_NAME}-build.${{ github.run_number }}"
+          ARTIFACT_NAME="SKYRO-AI-v${VER_NAME}-build-${{ github.run_number }}"
+          echo "release_tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "artifact_name=$ARTIFACT_NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Upload SKYRO-AI.apk as GitHub Actions Artifact
+        id: upload_artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.verify.outputs.artifact_name }}
+          path: |
+            dist/SKYRO-AI.apk
+            dist/SHA256SUMS.txt
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: Publish permanent GitHub Release (direct APK download)
+        id: publish_release
+        if: ${{ github.event_name == 'push' || inputs.publish_release }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.verify.outputs.release_tag }}
+          VERSION_NAME: ${{ steps.verify.outputs.version_name }}
+          VERSION_CODE: ${{ steps.verify.outputs.version_code }}
+          SIZE_MIB: ${{ steps.verify.outputs.size_mib }}
+          SIZE_MB: ${{ steps.verify.outputs.size_mb }}
+          BUILD_DATE_UTC: ${{ steps.verify.outputs.build_date_utc }}
+          SHA256_SUM: ${{ steps.verify.outputs.sha256 }}
+          CERT_SHA256: ${{ steps.verify.outputs.cert_sha256 }}
+          CUSTOM_NOTES: ${{ inputs.release_notes }}
+        run: |
+          set -euo pipefail
+          NOTES_FILE="$RUNNER_TEMP/release-notes.md"
+          {
+            echo "## SKYRO AI Android Release"
+            echo ""
+            echo "| Field | Value |"
+            echo "| :--- | :--- |"
+            echo "| **App Name** | SKYRO AI |"
+            echo "| **Package ID** | \`${EXPECTED_PACKAGE_ID}\` |"
+            echo "| **Version** | \`${VERSION_NAME}\` (versionCode \`${VERSION_CODE}\`) |"
+            echo "| **APK File** | \`SKYRO-AI.apk\` |"
+            echo "| **File Size** | ${SIZE_MIB} (${SIZE_MB}) |"
+            echo "| **Build Date** | ${BUILD_DATE_UTC} |"
+            echo "| **Signature** | Verified Release Keystore (\`apksigner\`) |"
+            echo "| **APK SHA-256** | \`${SHA256_SUM}\` |"
+            echo "| **Cert SHA-256** | \`${CERT_SHA256}\` |"
+            if [[ -n "$CUSTOM_NOTES" ]]; then
+              echo ""
+              echo "### Notes"
+              echo "$CUSTOM_NOTES"
+            fi
+          } > "$NOTES_FILE"
+
+          gh release create "$TAG" \
+            "dist/SKYRO-AI.apk" \
+            "dist/SHA256SUMS.txt" \
+            --title "SKYRO AI v${VERSION_NAME} (Build #${{ github.run_number }})" \
+            --notes-file "$NOTES_FILE" \
+            --target "${{ github.sha }}"
+
+          DOWNLOAD_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/SKYRO-AI.apk"
+          RELEASE_URL="https://github.com/${{ github.repository }}/releases/tag/${TAG}"
+          echo "download_url=$DOWNLOAD_URL" >> "$GITHUB_OUTPUT"
+          echo "release_url=$RELEASE_URL" >> "$GITHUB_OUTPUT"
+
+      - name: Write build summary
+        if: success()
+        shell: bash
+        env:
+          VERSION_NAME: ${{ steps.verify.outputs.version_name }}
+          VERSION_CODE: ${{ steps.verify.outputs.version_code }}
+          SIZE_MIB: ${{ steps.verify.outputs.size_mib }}
+          SIZE_MB: ${{ steps.verify.outputs.size_mb }}
+          SIZE_BYTES: ${{ steps.verify.outputs.size_bytes }}
+          BUILD_DATE_UTC: ${{ steps.verify.outputs.build_date_utc }}
+          SHA256_SUM: ${{ steps.verify.outputs.sha256 }}
+          CERT_SHA256: ${{ steps.verify.outputs.cert_sha256 }}
+          ARTIFACT_NAME: ${{ steps.verify.outputs.artifact_name }}
+          DIRECT_URL: ${{ steps.publish_release.outputs.download_url }}
+          RELEASE_URL: ${{ steps.publish_release.outputs.release_url }}
+        run: |
+          {
+            echo "## ✅ SKYRO AI Signed Release APK Ready"
+            echo ""
+            echo "| Detail | Value |"
+            echo "| :--- | :--- |"
+            echo "| **Status** | Build, tests & signature verification PASSED |"
+            echo "| **App Name** | SKYRO AI |"
+            echo "| **Package ID** | \`${EXPECTED_PACKAGE_ID}\` |"
+            echo "| **Version** | \`${VERSION_NAME}\` (code \`${VERSION_CODE}\`) |"
+            echo "| **Build Date** | ${BUILD_DATE_UTC} |"
+            echo "| **APK File** | \`SKYRO-AI.apk\` |"
+            echo "| **File Size** | ${SIZE_MIB} (${SIZE_MB} / ${SIZE_BYTES} bytes) |"
+            echo "| **Artifact** | \`${ARTIFACT_NAME}\` (preserved 90 days) |"
+            echo "| **APK SHA-256** | \`${SHA256_SUM}\` |"
+            echo "| **Cert SHA-256** | \`${CERT_SHA256}\` |"
+            echo ""
+            if [[ -n "$DIRECT_URL" ]]; then
+              echo "### Direct APK Download"
+              echo "- **Download \`SKYRO-AI.apk\`:** ${DIRECT_URL}"
+              echo "- **Release Page:** ${RELEASE_URL}"
+            fi
+            echo ""
+            echo "### GitHub Actions Artifact"
+            echo "Scroll down to **Artifacts** on this run page and click **\`${ARTIFACT_NAME}\`** to download."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Write failure summary
+        if: failure()
+        shell: bash
+        run: |
+          {
+            echo "## ❌ SKYRO AI APK Build Failed"
+            echo ""
+            echo "No APK artifact or download link was published because verification or build failed."
+            echo ""
+            echo "### Quick Troubleshooting"
+            echo "1. **Missing secrets?** Check **Settings → Secrets and variables → Actions** for \`KEYSTORE_BASE64\`, \`STORE_PASSWORD\`, and \`KEY_PASSWORD\`."
+            echo "2. **Keystore alias error?** Your keystore must contain the key alias \`upload\` (required by \`app/build.gradle.kts\`)."
+            echo "3. **Build or test failure?** Open the red step above to see the exact error message."
+            echo ""
+            echo "Full setup guide: \`docs/APK_BUILD_SETUP.md\`."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Clean up temporary keystore from runner
+        if: always()
+        shell: bash
+        run: |
+          if [[ -f "$RUNNER_TEMP/my-upload-key.jks" ]]; then
+            shred -u "$RUNNER_TEMP/my-upload-key.jks" 2>/dev/null || rm -f "$RUNNER_TEMP/my-upload-key.jks"
+          fi
+          rm -f "$RUNNER_TEMP/release-notes.md"

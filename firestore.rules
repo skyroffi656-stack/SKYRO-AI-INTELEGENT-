@@ -1,0 +1,191 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+        (!('email' in data) || (data.email is string && data.email.size() <= 160)) &&
+        data.preferredLanguage in ['en-IN', 'hi-IN', 'en-US'] &&
+        data.textModel in ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-3.8-flash'] &&
+        data.imageModel in ['gemini-nano-banana-2.1', 'gemini-3-pro-image', 'gemini-3.1-flash-lite-image'] &&
+        data.autoSpeak is bool &&
+        data.agentMode is bool &&
+        data.autoBackup is bool &&
+        data.trainingConsent is bool &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidChatSession(data) {
+      return data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.preview is string && data.preview.size() <= 240 &&
+        data.messageCount is int && data.messageCount >= 0 && data.messageCount <= 100000 &&
+        data.pinned is bool &&
+        (!('projectTag' in data) || (data.projectTag is string && data.projectTag.size() <= 60)) &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidChatMessage(data) {
+      return data.role in ['USER', 'ASSISTANT', 'SYSTEM'] &&
+        data.text is string && data.text.size() <= 20000 &&
+        (!('toolUsed' in data) || (data.toolUsed is string && data.toolUsed.size() <= 60)) &&
+        data.attachmentType in ['NONE', 'IMAGE', 'VIDEO', 'PDF', 'EDITED_IMAGE', 'TRIMMED_VIDEO'] &&
+        (!('attachmentName' in data) || (data.attachmentName is string && data.attachmentName.size() <= 200)) &&
+        (!('localMediaPath' in data) || (data.localMediaPath is string && data.localMediaPath.size() <= 500)) &&
+        data.status in ['COMPLETE', 'ERROR', 'NEEDS_EXTERNAL_SERVICE'] &&
+        data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidSavedProject(data) {
+      return data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.category in ['CHAT', 'IMAGE', 'VIDEO', 'DOCUMENT', 'PROMPT'] &&
+        data.summary is string && data.summary.size() <= 4000 &&
+        (!('sourceChatId' in data) || (data.sourceChatId is string && data.sourceChatId.size() <= 128)) &&
+        (!('localFilePath' in data) || (data.localFilePath is string && data.localFilePath.size() <= 500)) &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidBackupRecord(data) {
+      return data.label is string && data.label.size() >= 1 && data.label.size() <= 120 &&
+        data.backupType in ['MANUAL', 'AUTO', 'EXPORT_JSON', 'RESTORE_JSON'] &&
+        data.chatCount is int && data.chatCount >= 0 && data.chatCount <= 100000 &&
+        data.messageCount is int && data.messageCount >= 0 && data.messageCount <= 1000000 &&
+        data.projectCount is int && data.projectCount >= 0 && data.projectCount <= 100000 &&
+        data.sizeBytes is int && data.sizeBytes >= 0 && data.sizeBytes <= 500000000 &&
+        data.checksum is string && data.checksum.size() <= 128 &&
+        (!('snapshotNotes' in data) || (data.snapshotNotes is string && data.snapshotNotes.size() <= 2000)) &&
+        data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        incoming().keys().hasAll(['userId', 'displayName', 'preferredLanguage', 'textModel', 'imageModel', 'autoSpeak', 'agentMode', 'autoBackup', 'trainingConsent', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'displayName', 'email', 'preferredLanguage', 'textModel', 'imageModel', 'autoSpeak', 'agentMode', 'autoBackup', 'trainingConsent', 'createdAt', 'updatedAt']) &&
+        isValidUserProfile(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        isValidId(userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'preferredLanguage', 'textModel', 'imageModel', 'autoSpeak', 'agentMode', 'autoBackup', 'trainingConsent', 'updatedAt'])
+        );
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /chats/{chatId} {
+        allow get: if isOwner(userId) && isValidId(chatId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(chatId) &&
+          incoming().keys().hasAll(['title', 'preview', 'messageCount', 'pinned', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['title', 'preview', 'messageCount', 'pinned', 'projectTag', 'createdAt', 'updatedAt']) &&
+          isValidChatSession(incoming());
+
+        allow update: if isOwner(userId) &&
+          isValidChatSession(incoming()) &&
+          isValidId(chatId) &&
+          incoming().createdAt == existing().createdAt &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'preview', 'messageCount', 'pinned', 'projectTag', 'updatedAt'])
+          );
+
+        allow delete: if isOwner(userId) && isValidId(chatId);
+
+        match /messages/{messageId} {
+          allow get: if isOwner(userId) && isValidId(chatId) && isValidId(messageId);
+          allow list: if isOwner(userId);
+
+          allow create: if isOwner(userId) &&
+            isValidId(chatId) &&
+            isValidId(messageId) &&
+            incoming().keys().hasAll(['role', 'text', 'attachmentType', 'status', 'createdAt']) &&
+            incoming().keys().hasOnly(['role', 'text', 'toolUsed', 'attachmentType', 'attachmentName', 'localMediaPath', 'status', 'createdAt']) &&
+            isValidChatMessage(incoming());
+
+          allow update: if isOwner(userId) &&
+            isValidChatMessage(incoming()) &&
+            isValidId(chatId) &&
+            isValidId(messageId) &&
+            incoming().role == existing().role &&
+            incoming().createdAt == existing().createdAt &&
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly(['text', 'toolUsed', 'attachmentType', 'attachmentName', 'localMediaPath', 'status'])
+            );
+
+          allow delete: if isOwner(userId) && isValidId(chatId) && isValidId(messageId);
+        }
+      }
+
+      match /projects/{projectId} {
+        allow get: if isOwner(userId) && isValidId(projectId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(projectId) &&
+          incoming().keys().hasAll(['title', 'category', 'summary', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['title', 'category', 'summary', 'sourceChatId', 'localFilePath', 'createdAt', 'updatedAt']) &&
+          isValidSavedProject(incoming());
+
+        allow update: if isOwner(userId) &&
+          isValidSavedProject(incoming()) &&
+          isValidId(projectId) &&
+          incoming().createdAt == existing().createdAt &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'summary', 'sourceChatId', 'localFilePath', 'updatedAt'])
+          );
+
+        allow delete: if isOwner(userId) && isValidId(projectId);
+      }
+
+      match /backups/{backupId} {
+        allow get: if isOwner(userId) && isValidId(backupId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(backupId) &&
+          incoming().keys().hasAll(['label', 'backupType', 'chatCount', 'messageCount', 'projectCount', 'sizeBytes', 'checksum', 'createdAt']) &&
+          incoming().keys().hasOnly(['label', 'backupType', 'chatCount', 'messageCount', 'projectCount', 'sizeBytes', 'checksum', 'snapshotNotes', 'createdAt']) &&
+          isValidBackupRecord(incoming());
+
+        allow update: if false;
+
+        allow delete: if isOwner(userId) && isValidId(backupId);
+      }
+    }
+  }
+}

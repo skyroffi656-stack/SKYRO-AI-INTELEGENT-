@@ -1,0 +1,6 @@
+{
+  "name": "SKYRO",
+  "description": "Multilingual AI assistant with chat, voice, image analysis & editing, PDF Q&A, video tools, cloud sync, and data export/backup controls.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

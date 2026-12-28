@@ -1,0 +1,17 @@
+<resources>
+    <string name="app_name">SKYRO</string>
+    <string name="tagline">Your multilingual AI workspace</string>
+    <string name="sign_in_google">Continue with Google</string>
+    <string name="mobile_otp_title">Mobile OTP sign-in</string>
+    <string name="new_chat">New chat</string>
+    <string name="composer_hint">Ask SKYRO anything in Hindi, Hinglish, or English…</string>
+    <string name="voice_input">Voice input</string>
+    <string name="send_message">Send message</string>
+    <string name="stop_generation">Stop</string>
+    <string name="attach_media">Attach media or PDF</string>
+    <string name="open_menu">Open menu</string>
+    <string name="studio_title">Media Studio</string>
+    <string name="projects_title">Saved Projects</string>
+    <string name="data_control_title">Data &amp; Control</string>
+    <string name="sign_out">Sign out</string>
+</resources>

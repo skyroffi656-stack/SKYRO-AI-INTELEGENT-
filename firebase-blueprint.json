@@ -1,0 +1,109 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "User profile and AI/privacy settings owned by a single Firebase user.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID owning this profile." },
+        "displayName": { "type": "string", "description": "Display name (1-100 chars)." },
+        "email": { "type": "string", "description": "Optional email address (max 160 chars)." },
+        "preferredLanguage": { "type": "string", "enum": ["en-IN", "hi-IN", "en-US"] },
+        "textModel": { "type": "string", "enum": ["gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-3.8-flash"] },
+        "imageModel": { "type": "string", "enum": ["gemini-nano-banana-2.1", "gemini-3-pro-image", "gemini-3.1-flash-lite-image"] },
+        "autoSpeak": { "type": "boolean" },
+        "agentMode": { "type": "boolean" },
+        "autoBackup": { "type": "boolean" },
+        "trainingConsent": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "displayName", "preferredLanguage", "textModel", "imageModel", "autoSpeak", "agentMode", "autoBackup", "trainingConsent", "createdAt", "updatedAt"]
+    },
+    "ChatSession": {
+      "title": "ChatSession",
+      "description": "A user's conversation thread.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "preview": { "type": "string" },
+        "messageCount": { "type": "integer" },
+        "pinned": { "type": "boolean" },
+        "projectTag": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." }
+      },
+      "required": ["title", "preview", "messageCount", "pinned", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "A single message within a user's conversation thread.",
+      "type": "object",
+      "properties": {
+        "role": { "type": "string", "enum": ["USER", "ASSISTANT", "SYSTEM"] },
+        "text": { "type": "string" },
+        "toolUsed": { "type": "string" },
+        "attachmentType": { "type": "string", "enum": ["NONE", "IMAGE", "VIDEO", "PDF", "EDITED_IMAGE", "TRIMMED_VIDEO"] },
+        "attachmentName": { "type": "string" },
+        "localMediaPath": { "type": "string" },
+        "status": { "type": "string", "enum": ["COMPLETE", "ERROR", "NEEDS_EXTERNAL_SERVICE"] },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." }
+      },
+      "required": ["role", "text", "attachmentType", "status", "createdAt"]
+    },
+    "SavedProject": {
+      "title": "SavedProject",
+      "description": "A saved prompt, summary, image creation, video edit record, or document note.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "category": { "type": "string", "enum": ["CHAT", "IMAGE", "VIDEO", "DOCUMENT", "PROMPT"] },
+        "summary": { "type": "string" },
+        "sourceChatId": { "type": "string" },
+        "localFilePath": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." }
+      },
+      "required": ["title", "category", "summary", "createdAt", "updatedAt"]
+    },
+    "BackupRecord": {
+      "title": "BackupRecord",
+      "description": "Audit log and metadata for manual, automatic, export, and restore backups.",
+      "type": "object",
+      "properties": {
+        "label": { "type": "string" },
+        "backupType": { "type": "string", "enum": ["MANUAL", "AUTO", "EXPORT_JSON", "RESTORE_JSON"] },
+        "chatCount": { "type": "integer" },
+        "messageCount": { "type": "integer" },
+        "projectCount": { "type": "integer" },
+        "sizeBytes": { "type": "integer" },
+        "checksum": { "type": "string" },
+        "snapshotNotes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written with FieldValue.serverTimestamp()." }
+      },
+      "required": ["label", "backupType", "chatCount", "messageCount", "projectCount", "sizeBytes", "checksum", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "UserProfile" },
+      "description": "Per-user profile and AI/privacy configuration."
+    },
+    "/users/{userId}/chats/{chatId}": {
+      "schema": { "$ref": "ChatSession" },
+      "description": "User-owned conversation threads."
+    },
+    "/users/{userId}/chats/{chatId}/messages/{messageId}": {
+      "schema": { "$ref": "ChatMessage" },
+      "description": "Messages belonging to a user's conversation thread."
+    },
+    "/users/{userId}/projects/{projectId}": {
+      "schema": { "$ref": "SavedProject" },
+      "description": "User-saved projects, media references, and document summaries."
+    },
+    "/users/{userId}/backups/{backupId}": {
+      "schema": { "$ref": "BackupRecord" },
+      "description": "User backup, export, and restore audit records."
+    }
+  }
+}
